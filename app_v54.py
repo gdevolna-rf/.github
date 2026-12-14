@@ -790,7 +790,8 @@ def resolve_source(url, *, downloader=None):
                 try: info=ydl.extract_info(u,download=False,ie_key='Generic')
                 except Exception as generic_error:
                     if access_restricted(generic_error): raise
-                    raise ValueError(f'Встроенный плеер: {exc}') from generic_error
+                    short=str(exc).split('; please report')[0].strip()
+                    raise ValueError(f'Встроенный плеер: {short}. {page_report(u)} · Generic: {str(generic_error).split("; please report")[0].strip()[:160]}') from generic_error
         if not info or info.get('_type') in ('playlist','multi_video'): raise ValueError('Ожидался отдельный ролик')
         if not usable_formats(info.get('formats') or [info]): raise ValueError('Нет форматов с видео и звуком без DRM')
         path=urlsplit(u).path
@@ -1940,6 +1941,25 @@ def serve(rows,warnings,out,port,internal=False,*,safari=False,search_browser=Fa
     lifecycle.info('STOP reason=%s',reason)
     print('Сервер остановлен: '+reason,flush=True)
     return 0 if reason=='KeyboardInterrupt' else 1
+
+
+def page_report(url,fetch=None):
+    """Одна короткая строка о структуре страницы плеера (только имена, без значений)."""
+    fetch=fetch or (lambda u: read_page(u,follow_external=True))
+    try:
+        with public_dns_only(): source,base=fetch(url)
+    except Exception as exc:
+        return f'Страница плеера не прочитана ({type(exc).__name__}: {str(exc)[:100]})'
+    low=source.lower()
+    marks=[w for w in ('captcha','age-verification','age_verification','consent','cloudflare','just a moment','access denied','login') if w in low]
+    has=[n for n in ('xplayerSettings','videoEntity','videoModel','application/ld+json','<video','<iframe') if n.lower() in low]
+    top=[]
+    match=re.search(r'window\.initials\s*=\s*(\{.*?\})\s*;?\s*</script>',source,re.S)
+    if match:
+        try: top=list(json.loads(match.group(1)))[:15]
+        except ValueError: top=['(не JSON)']
+    return (f'[Страница {urlsplit(base).hostname}{urlsplit(base).path[:40]}: {len(source)} Б; маркеры: {",".join(marks) or "нет"}; '
+            f'есть: {",".join(has) or "ничего"}; initials: {",".join(top) or "нет"}]')
 
 
 def diagnose(url,fetch=None):
