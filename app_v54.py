@@ -1942,8 +1942,33 @@ def serve(rows,warnings,out,port,internal=False,*,safari=False,search_browser=Fa
     return 0 if reason=='KeyboardInterrupt' else 1
 
 
+def diagnose(url,fetch=None):
+    """Печатает только структуру страницы плеера (имена ключей), без значений и cookie."""
+    fetch=fetch or (lambda u: read_page(u,follow_external=True))
+    trace=[]
+    try:
+        with public_dns_only(): source,base=fetch(url)
+    except Exception as exc:
+        print('Страница не прочитана:',type(exc).__name__,str(exc)[:300]); return 1
+    print('Итоговый адрес:',base); print('Размер HTML:',len(source))
+    low=source.lower()
+    print('Маркеры:',', '.join(w for w in ('captcha','age-verification','age_verification','consent','cloudflare','just a moment','access denied','login') if w in low) or 'нет')
+    for name in ('window.initials','window.__initials','xplayersettings','videomodel','videoentity','application/ld+json','<video','<iframe'):
+        print(f'  {name}:', 'есть' if name in low else 'нет')
+    match=re.search(r'window\.initials\s*=\s*(\{.*?\})\s*;?\s*</script>',source,re.S)
+    if match:
+        try:
+            data=json.loads(match.group(1))
+            def keys(obj,depth=0):
+                if not isinstance(obj,dict) or depth>2: return '…'
+                return {k:keys(v,depth+1) for k,v in list(obj.items())[:25]}
+            print('Структура window.initials:',json.dumps(keys(data),ensure_ascii=False)[:1500])
+        except ValueError: print('window.initials найден, но не разобран как JSON')
+    return 0
+
+
 def main():
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('url',nargs='?');ap.add_argument('--page',action='append',default=[]);ap.add_argument('--html',help='Сохранённая страница или снимок из --bookmarklet');ap.add_argument('--batch',type=Path);ap.add_argument('--out',type=Path,default=None,help='Папка сохранения; если не задана — сохранённая или Documents/Скачано');ap.add_argument('--port',type=int,default=8765);ap.add_argument('--static',action='store_true');ap.add_argument('--quality',choices=['best','1080','720','480','360'],default='best')
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--diagnose',metavar='URL',help='Показать структуру страницы плеера для разбора ошибки экстрактора');ap.add_argument('url',nargs='?');ap.add_argument('--page',action='append',default=[]);ap.add_argument('--html',help='Сохранённая страница или снимок из --bookmarklet');ap.add_argument('--batch',type=Path);ap.add_argument('--out',type=Path,default=None,help='Папка сохранения; если не задана — сохранённая или Documents/Скачано');ap.add_argument('--port',type=int,default=8765);ap.add_argument('--static',action='store_true');ap.add_argument('--quality',choices=['best','1080','720','480','360'],default='best')
     browser_mode=ap.add_mutually_exclusive_group()
     browser_mode.add_argument('--internal',action='store_true',help='Открыть встроенный браузер a-Shell')
     browser_mode.add_argument('--safari',action='store_true',help='Открыть локальную панель в Safari')
@@ -1957,6 +1982,9 @@ def main():
     if args.bookmarklet:
         print(bookmarklet())
         return
+    if args.diagnose:
+        if not https(args.diagnose): ap.error('Use HTTPS URL')
+        return diagnose(args.diagnose)
     try: out=selected_output(args.out)
     except (OSError,ValueError,TypeError) as exc: ap.error(str(exc))
     if args.remember_folder and args.out is None: ap.error('--remember-folder требует явную --out папку')
