@@ -153,6 +153,30 @@ def public_addresses(url):
         raise ValueError('Локальные или специальные сетевые адреса запрещены')
     return infos
 
+_REAL_GETADDRINFO=socket.getaddrinfo
+_DNS_GUARD={'depth':0}
+_DNS_LOCK=threading.Lock()
+
+
+def _guarded_getaddrinfo(host,*args,**kwargs):
+    infos=_REAL_GETADDRINFO(host,*args,**kwargs)
+    if _DNS_GUARD['depth']>0 and any(not ipaddress.ip_address(x[4][0].split('%')[0]).is_global for x in infos):
+        raise socket.gaierror(socket.EAI_NONAME,'Локальные или специальные сетевые адреса запрещены')
+    return infos
+
+
+socket.getaddrinfo=_guarded_getaddrinfo
+
+
+class public_dns_only:
+    """Пока активен, любое разрешение имени во всех потоках (включая yt-dlp и его
+    редиректы) отклоняется, если среди адресов есть локальный или служебный."""
+    def __enter__(self):
+        with _DNS_LOCK: _DNS_GUARD['depth']+=1
+    def __exit__(self,*exc):
+        with _DNS_LOCK: _DNS_GUARD['depth']-=1
+
+
 def xhamster_host(host):
     return bool(host and (host=='xhamster.com' or host.endswith('.xhamster.com')))
 
@@ -829,7 +853,8 @@ def resolve_source(url, *, downloader=None):
             candidate,kind=candidates[0]
             trace.append(f'{urlsplit(base).hostname} → {urlsplit(candidate).hostname} ({kind})')
             return walk(candidate,depth+1,base)
-    try: return walk(url)
+    try:
+        with public_dns_only(): return walk(url)
     except Exception as exc:
         route='; '.join(trace) or (urlsplit(initial).hostname or 'неизвестный адрес')
         final_url=exc.url if isinstance(exc,SourceHTTPError) else current
@@ -945,7 +970,7 @@ def download(urls,out,report,update=None,quality='best',sources=None,should_canc
                 previous=(sources or {}).get(url)
                 if selected.startswith('id:') and sources is not None and previous!=actual: raise ValueError('Источник не подтверждён заново. Обновите форматы и выберите качество.')
                 emit(source=urlsplit(actual).hostname,source_kind=route)
-                ydl.process_ie_result(info,download=True)
+                with public_dns_only(): ydl.process_ie_result(info,download=True)
             check_cancelled()
             valid=[]
             for name in finished_paths:
